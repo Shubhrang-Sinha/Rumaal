@@ -1,0 +1,13 @@
+target/
+.mvn/
+mvnw
+mvnw.cmd
+.git/
+.gitignore
+.gitattributes
+*.log
+Dockerfile
+.dockerignore
+frontend/
+UI/
+README.md
