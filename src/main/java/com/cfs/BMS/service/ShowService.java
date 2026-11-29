@@ -1,0 +1,40 @@
+package com.cfs.BMS.service;
+
+
+import com.cfs.BMS.dto.ShowRequest;
+import com.cfs.BMS.entity.Movie;
+import com.cfs.BMS.entity.Screen;
+import com.cfs.BMS.entity.Show;
+import com.cfs.BMS.exception.NotFoundException;
+import com.cfs.BMS.repository.ShowRepository;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+
+import java.time.LocalDate;
+import java.util.List;
+
+@Service
+@RequiredArgsConstructor
+public class ShowService {
+
+    private final ShowRepository showRepository;
+    private final MovieService movieService;
+    private final ScreenService screenService;
+
+    //addshow
+    public Show addShow(ShowRequest request)
+    {
+        Movie movie =movieService.getMovieById(request.getMovieId());
+        Screen screen=screenService.getScreenById(request.getScreenId());
+        Show show=Show.builder()
+                .movie(movie)
+                .screen(screen)
+                .showDate(request.getShowDate())
+                .startTime(request.getStartTime())
+                .endTime(request.getEndTime())
+                .ticketPrice(request.getTicketPrice())
+                .build();
+
+        return showRepository.save(show);
+    }
+}
