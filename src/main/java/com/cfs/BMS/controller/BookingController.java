@@ -46,4 +46,50 @@ public class BookingController {
         }
         return ResponseEntity.status(HttpStatus.CREATED).body(bookingService.createBooking(request));
     }
+
+    @GetMapping("/{id}")
+    @Operation(summary = "Get booking by ID")
+    public ResponseEntity<Booking> getBookingById(@PathVariable Long id, Principal principal) {
+        Booking booking = bookingService.getBookingById(id);
+        if (principal != null) {
+            User authUser = userService.getUserByEmail(principal.getName());
+            if (!booking.getUser().getId().equals(authUser.getId()) && !"ADMIN".equalsIgnoreCase(authUser.getRole().name())) {
+                throw new AccessDeniedException("You are not authorized to view this booking");
+            }
+        }
+        return ResponseEntity.ok(booking);
+    }
+
+    @GetMapping("/user/{userId}")
+    @Operation(summary = "Get bookings by User ID (paginated)")
+    public ResponseEntity<Page<Booking>> getBookingByUserId(@PathVariable Long userId,
+                                                           @PageableDefault(size = 20) Pageable pageable,
+                                                           Principal principal) {
+        if (principal != null) {
+            User authUser = userService.getUserByEmail(principal.getName());
+            if (!userId.equals(authUser.getId()) && !"ADMIN".equalsIgnoreCase(authUser.getRole().name())) {
+                throw new AccessDeniedException("You are not authorized to view another user's bookings");
+            }
+        }
+        return ResponseEntity.ok(bookingService.getBookingByUser(userId, pageable));
+    }
+
+    @PutMapping("/{id}/cancel")
+    @Operation(summary = "Cancel a booking and release seats")
+    public ResponseEntity<Booking> cancelBooking(@PathVariable Long id, Principal principal) {
+        Booking booking = bookingService.getBookingById(id);
+        if (principal != null) {
+            User authUser = userService.getUserByEmail(principal.getName());
+            if (!booking.getUser().getId().equals(authUser.getId()) && !"ADMIN".equalsIgnoreCase(authUser.getRole().name())) {
+                throw new AccessDeniedException("You are not authorized to cancel this booking");
+            }
+        }
+        return ResponseEntity.ok(bookingService.cancelBooking(id));
+    }
+
+    @GetMapping("/show/{showId}/available-seats")
+    @Operation(summary = "Get available seats for a show")
+    public ResponseEntity<List<Seat>> getAvailableSeats(@PathVariable Long showId) {
+        return ResponseEntity.ok(bookingService.getAvailableSeats(showId));
+    }
 }

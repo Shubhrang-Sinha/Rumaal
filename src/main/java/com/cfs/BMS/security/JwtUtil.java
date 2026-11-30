@@ -23,4 +23,30 @@ public class JwtUtil {
         this.key = Keys.hmacShaKeyFor(bytes);
         this.expirationMs = expirationMs;
     }
+
+    public String generateToken(String email, String role, Long userId) {
+        Date now = new Date();
+        return Jwts.builder()
+                .subject(email)
+                .claim("role", role)
+                .claim("uid", userId)
+                .issuedAt(now)
+                .expiration(new Date(now.getTime() + expirationMs))
+                .signWith(key)
+                .compact();
+    }
+
+    public String extractEmail(String token) {
+        return Jwts.parser().verifyWith(key).build()
+                .parseSignedClaims(token).getPayload().getSubject();
+    }
+
+    public boolean isValid(String token) {
+        try {
+            Jwts.parser().verifyWith(key).build().parseSignedClaims(token);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
 }

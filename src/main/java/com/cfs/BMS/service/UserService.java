@@ -36,4 +36,28 @@ public class UserService {
                 .build();
         return userRepository.save(user);
     }
+
+    /** Returns JWT on success; never returns the User with password. */
+    public String login(LoginRequest request) {
+        User user = userRepository.findByEmail(request.getEmail().toLowerCase().trim())
+                .orElseThrow(() -> new NotFoundException("Invalid email or password"));
+        if (!passwordEncoder.matches(request.getPassword(), user.getPassword())) {
+            throw new NotFoundException("Invalid email or password");
+        }
+        return jwtUtil.generateToken(user.getEmail(), user.getRole().name(), user.getId());
+    }
+
+    public User getUserById(Long id) {
+        return userRepository.findById(id)
+                .orElseThrow(() -> new NotFoundException("User not found with id: " + id));
+    }
+
+    public User getUserByEmail(String email) {
+        return userRepository.findByEmail(email.toLowerCase().trim())
+                .orElseThrow(() -> new NotFoundException("User not found with email: " + email));
+    }
+
+    public Page<User> getAllUsers(Pageable pageable) {
+        return userRepository.findAll(pageable);
+    }
 }

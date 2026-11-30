@@ -26,4 +26,25 @@ public class MovieService {
     public Movie addMove(Movie movie) {
         return addMovie(movie);
     }
+
+    public Page<Movie> getAllMovies(Pageable pageable) {
+        return movieRepository.findAll(pageable);
+    }
+
+    public Movie getMovieById(Long id) {
+        return movieRepository.findById(id)
+                .orElseThrow(() -> new NotFoundException("Movie not found with id: " + id));
+    }
+
+    public Page<Movie> searchByTitle(String title, Pageable pageable) {
+        return movieRepository.findByTitleContainingIgnoreCase(title, pageable);
+    }
+
+    public Page<Movie> getByGenre(String genre, Pageable pageable) {
+        return movieRepository.findByGenreIgnoreCase(genre, pageable);
+    }
+
+    public Page<Movie> getByLanguage(String language, Pageable pageable) {
+        return movieRepository.findByLanguageIgnoreCase(language, pageable);
+    }
 }

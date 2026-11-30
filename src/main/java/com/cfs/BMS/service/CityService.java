@@ -17,4 +17,15 @@ public class CityService {
     {
         return cityRepository.save(city);
     }
+
+    public List<City> getAllCities()
+    {
+        return cityRepository.findAll();
+    }
+
+    public City getCityById(Long id)
+    {
+        return cityRepository.findById(id)
+                .orElseThrow(()->new RuntimeException("City not found with id: "+id));
+    }
 }

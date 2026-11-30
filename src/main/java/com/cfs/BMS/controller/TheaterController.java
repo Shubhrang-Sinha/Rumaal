@@ -28,4 +28,20 @@ public class TheaterController {
     {
         return ResponseEntity.ok(theaterService.getAllTheaters());
     }
+
+    @GetMapping("/{id}")
+    @Operation(summary = "Get theater by ID", description = "Retrieves details of a specific theater")
+    public ResponseEntity<Theater> getTheaterById(@PathVariable Long id)
+    {
+        return ResponseEntity.ok(theaterService.getTheaterById(id));
+    }
+
+    @GetMapping("/city/{cityId}")
+    @Operation(summary = "Get theaters by City ID", description = "Retrieves a list of all theaters located in a specific city")
+    public ResponseEntity<List<Theater>> getTheaterByCity(@PathVariable Long cityId)
+    {
+        return ResponseEntity.ok(theaterService.getTheaterByCity(cityId));
+    }
+
+
 }

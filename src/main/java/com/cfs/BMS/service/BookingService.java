@@ -119,4 +119,64 @@ public class BookingService {
         }
         return total;
     }
+
+    private void validateSameScreen(Show show, List<Seat> seats) {
+        Long screenId = show.getScreen().getId();
+        for (Seat s : seats)
+            if (s.getScreen() == null || !screenId.equals(s.getScreen().getId()))
+                throw new IllegalArgumentException("Seat " + s.getId() + " does not belong to this show's screen");
+    }
+
+    @Transactional(readOnly = true)
+    public Booking getBookingById(Long id) {
+        Booking b = bookingRepository.findById(id)
+                .orElseThrow(() -> new NotFoundException("Booking not found with id: " + id));
+        b.getSeats().size();
+        return b;
+    }
+
+    public Page<Booking> getBookingByUser(Long userId, Pageable pageable) {
+        return bookingRepository.findByUserId(userId, pageable);
+    }
+
+    /** Legacy non-paged variant. */
+    public List<Booking> getBookingByUser(Long userId) {
+        return getBookingByUser(userId, Pageable.unpaged()).getContent();
+    }
+
+    @Transactional
+    public Booking cancelBooking(Long bookingId) {
+        Booking booking = getBookingById(bookingId);
+        if (booking.getStatus() == BookingStatus.CANCELLED) return booking;
+        booking.setStatus(BookingStatus.CANCELLED);
+        // Release inventory rows so seats become re-bookable.
+        List<Long> seatIds = booking.getSeats().stream().map(Seat::getId).toList();
+        if (!seatIds.isEmpty()) {
+            var rows = showSeatRepository.lockByShowIdAndSeatIds(booking.getShow().getId(), seatIds);
+            rows.forEach(r -> r.setStatus(SeatHoldStatus.AVAILABLE));
+            showSeatRepository.saveAll(rows);
+        }
+        return bookingRepository.save(booking);
+    }
+
+    /** Back-compat alias (old typo). */
+    @Transactional
+    public Booking cancelbooking(Long bookingId) {
+        return cancelBooking(bookingId);
+    }
+
+    @Transactional(readOnly = true)
+    public List<Seat> getAvailableSeats(Long showId) {
+        Show show = showService.getShowById(showId);
+        List<Seat> allSeats = seatRepository.findByScreenId(show.getScreen().getId());
+        // Prefer inventory table when populated.
+        List<ShowSeat> rows = showSeatRepository.findByShowId(showId);
+        if (!rows.isEmpty()) {
+            Set<Long> blocked = new HashSet<>();
+            rows.forEach(r -> { if (r.getStatus() != SeatHoldStatus.AVAILABLE) blocked.add(r.getSeat().getId()); });
+            return allSeats.stream().filter(s -> !blocked.contains(s.getId())).toList();
+        }
+        List<Long> taken = bookingRepository.findConfirmedSeatIdsByShowId(showId);
+        return allSeats.stream().filter(s -> !taken.contains(s.getId())).toList();
+    }
 }

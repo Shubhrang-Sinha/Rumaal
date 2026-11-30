@@ -17,4 +17,21 @@ public class ScreenService {
     private final TheaterService theaterService;
 
     //addscreen
+
+    public List<Screen> getAllScreen()
+    {
+        return screenRepository.findAll();
+    }
+
+    public Screen getScreenById(Long id)
+    {
+        return screenRepository.findById(id)
+                .orElseThrow(()->new RuntimeException("Screen not found with id: "+id));
+
+    }
+
+    public List<Screen> getScreenByTheater(Long theaterId)
+    {
+        return screenRepository.findByTheaterId(theaterId);
+    }
 }

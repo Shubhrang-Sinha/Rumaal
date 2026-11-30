@@ -22,4 +22,16 @@ public class ShowScheduleService {
         }
         runScript("show-schedule.sql");
     }
+
+    void lockRefresh() {
+        // Serialize catalog and schedule updates across application instances.
+        jdbcTemplate.execute("SELECT pg_advisory_xact_lock(1381322049, 1)");
+    }
+
+    private void runScript(String filename) {
+        jdbcTemplate.execute((ConnectionCallback<Void>) connection -> {
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/seed/" + filename));
+            return null;
+        });
+    }
 }

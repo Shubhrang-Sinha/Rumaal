@@ -32,4 +32,26 @@ public class MovieController {
     public ResponseEntity<Movie> getMovieById(@PathVariable Long id) {
         return ResponseEntity.ok(movieService.getMovieById(id));
     }
+
+    @GetMapping("/search")
+    @Operation(summary = "Search movies by title")
+    public ResponseEntity<Page<Movie>> searchMovies(@RequestParam String title,
+                                                   @PageableDefault(size = 20) Pageable pageable) {
+        return ResponseEntity.ok(movieService.searchByTitle(title, pageable));
+    }
+
+    // FIX: was duplicated @GetMapping("/genre/{...}") twice -> ambiguous mapping, app failed startup.
+    @GetMapping("/genre/{genre}")
+    @Operation(summary = "Filter movies by genre")
+    public ResponseEntity<Page<Movie>> getByGenre(@PathVariable String genre,
+                                                 @PageableDefault(size = 20) Pageable pageable) {
+        return ResponseEntity.ok(movieService.getByGenre(genre, pageable));
+    }
+
+    @GetMapping("/language/{language}")
+    @Operation(summary = "Filter movies by language")
+    public ResponseEntity<Page<Movie>> getByLanguage(@PathVariable String language,
+                                                    @PageableDefault(size = 20) Pageable pageable) {
+        return ResponseEntity.ok(movieService.getByLanguage(language, pageable));
+    }
 }

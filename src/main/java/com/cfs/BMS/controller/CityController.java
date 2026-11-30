@@ -21,4 +21,19 @@ import java.util.List;
 public class CityController {
 
     private final CityService cityService;
+
+
+    @GetMapping
+    @Operation(summary = "Get all cities", description = "Retrieves a list of all cities available in the system")
+    public ResponseEntity<List<City>> getAllCities()
+    {
+        return ResponseEntity.ok(cityService.getAllCities());
+    }
+
+    @GetMapping("{id}")
+    @Operation(summary = "Get city by ID", description = "Retrieves details of a specific city")
+    public ResponseEntity<City> getCityById(@PathVariable Long id)
+    {
+        return ResponseEntity.ok(cityService.getCityById(id));
+    }
 }

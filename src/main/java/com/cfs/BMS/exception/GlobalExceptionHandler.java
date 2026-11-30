@@ -34,4 +34,33 @@ public class GlobalExceptionHandler {
     public ProblemDetail handleAccessDenied(org.springframework.security.access.AccessDeniedException ex) {
         return problem(HttpStatus.FORBIDDEN, ex.getMessage());
     }
+
+    @ExceptionHandler(NotFoundException.class)
+    public ProblemDetail handleNotFound(NotFoundException ex) {
+        return problem(HttpStatus.NOT_FOUND, ex.getMessage());
+    }
+
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ProblemDetail handleValidation(MethodArgumentNotValidException ex) {
+        String msg = ex.getBindingResult().getFieldErrors().stream()
+                .map(f -> f.getField() + ": " + f.getDefaultMessage())
+                .reduce((a, b) -> a + "; " + b).orElse("Validation failed");
+        return problem(HttpStatus.BAD_REQUEST, msg);
+    }
+
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ProblemDetail handleBadRequest(IllegalArgumentException ex) {
+        return problem(HttpStatus.BAD_REQUEST, ex.getMessage());
+    }
+
+    @ExceptionHandler(org.springframework.web.servlet.resource.NoResourceFoundException.class)
+    public ProblemDetail handleNoResource(org.springframework.web.servlet.resource.NoResourceFoundException ex) {
+        return problem(HttpStatus.NOT_FOUND, "Resource not found: " + ex.getResourcePath());
+    }
+
+    @ExceptionHandler(Exception.class)
+    public ProblemDetail handleGeneric(Exception ex) {
+        // Do not leak internals; status is 500 (was incorrectly 400 before)
+        return problem(HttpStatus.INTERNAL_SERVER_ERROR, "Something went wrong. Reference: " + ex.getClass().getSimpleName());
+    }
 }

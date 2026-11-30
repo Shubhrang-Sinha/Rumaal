@@ -25,4 +25,17 @@ public class ScreenController {
     {
         return ResponseEntity.ok(screenService.getAllScreen());
     }
+
+
+    @GetMapping("/{id}")
+    public ResponseEntity<Screen> getScreenById(@PathVariable Long id)
+    {
+        return ResponseEntity.ok(screenService.getScreenById(id));
+    }
+
+    @GetMapping("/theater/{theaterId}")
+    public ResponseEntity<List<Screen>>  getScreenByTheaterId(@PathVariable Long theaterId)
+    {
+        return ResponseEntity.ok(screenService.getScreenByTheater(theaterId));
+    }
 }

@@ -37,4 +37,28 @@ public class ShowService {
 
         return showRepository.save(show);
     }
+
+    public List<Show> getAllShow()
+    {
+        return showRepository.findAll();
+    }
+    public Show getShowById(Long id)
+    {
+        return showRepository.findById(id)
+                .orElseThrow(()->new NotFoundException("Show not found with id: "+id));
+
+    }
+
+    public List<Show> getShowByMovie(Long movieId)
+    {
+        return showRepository.findByMovieId(movieId);
+    }
+
+    public List<Show> getShowByMovieAndDate(Long movieId, LocalDate date)
+    {
+        return showRepository.findByMovieIdAndShowDate(movieId,date);
+    }
+
+    //getShowByScreen
+
 }

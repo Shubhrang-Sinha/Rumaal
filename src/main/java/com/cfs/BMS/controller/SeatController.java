@@ -18,4 +18,19 @@ import java.util.List;
 public class SeatController {
 
     private final SeatService seatService;
+
+    @GetMapping("/screen/{screenId}")
+    public ResponseEntity<List<Seat>> getSeatByScreen(@PathVariable Long screenId)
+    {
+        return ResponseEntity.ok(seatService.getSeatsByScreen(screenId));
+    }
+
+    @GetMapping("/{id}")
+    public ResponseEntity<Seat> getSeatById(@PathVariable Long id)
+    {
+        return ResponseEntity.ok(seatService.getSeatById(id));
+    }
+
+
+
 }

@@ -16,4 +16,36 @@ import java.util.Map;
 public class TmdbSyncController {
 
     private final TmdbService tmdbService;
+
+    @PostMapping("/sync-tmdb")
+    @Operation(summary = "Synchronize now-playing movies from TMDB API into the database")
+    public ResponseEntity<Map<String, Object>> syncTmdb(
+            @RequestParam(required = false) String apiKey,
+            @RequestParam(required = false) String region,
+            @RequestBody(required = false) Map<String, String> body) {
+        
+        String key = apiKey;
+        if ((key == null || key.isEmpty()) && body != null && body.containsKey("apiKey")) {
+            key = body.get("apiKey");
+        }
+        
+        String targetRegion = region;
+        if ((targetRegion == null || targetRegion.isEmpty()) && body != null && body.containsKey("region") && !body.get("region").isEmpty()) {
+            targetRegion = body.get("region");
+        }
+
+        return ResponseEntity.ok(tmdbService.syncNowPlaying(key, targetRegion));
+    }
+
+    @GetMapping("/tmdb-status")
+    @Operation(summary = "Check TMDB configuration status")
+    public ResponseEntity<Map<String, Object>> getTmdbStatus() {
+        boolean configured = tmdbService.isConfigured();
+        return ResponseEntity.ok(Map.of(
+                "configured", configured,
+                "message", configured 
+                    ? "TMDB API key is active. Ready to sync live theatrical releases." 
+                    : "No TMDB key configured. Pass 'apiKey' to /api/movies/sync-tmdb to sync."
+        ));
+    }
 }
