@@ -2,9 +2,11 @@ package com.cfs.BMS.repository;
 
 import com.cfs.BMS.entity.Booking;
 import com.cfs.BMS.enums.BookingStatus;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -19,6 +21,10 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
   List<Booking> findByShowId(Long showId);
 
   Optional<Booking> findByIdempotencyKey(UUID idempotencyKey);
+
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query("select b from Booking b where b.id = :id")
+  Optional<Booking> lockById(Long id);
 
   @Query("SELECT s.id FROM Booking b JOIN b.seats s WHERE b.show.id=:showId AND b.status IN :statuses")
   List<Long> findBookedSeatIdsByShowId(@Param("showId") Long showId,

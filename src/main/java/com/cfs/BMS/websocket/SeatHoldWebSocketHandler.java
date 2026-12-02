@@ -1,18 +1,17 @@
 package com.cfs.BMS.websocket;
 
+import com.cfs.BMS.entity.Seat;
 import com.cfs.BMS.entity.User;
-import com.cfs.BMS.event.ShowSeatAvailabilityChangedEvent;
 import com.cfs.BMS.exception.NotFoundException;
 import com.cfs.BMS.exception.SeatAlreadyBookedException;
 import com.cfs.BMS.security.JwtUtil;
 import com.cfs.BMS.service.BookingService;
-import com.cfs.BMS.service.InMemorySeatHoldService;
 import com.cfs.BMS.service.UserService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.context.event.EventListener;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
@@ -27,8 +26,10 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
+
+import static com.cfs.BMS.service.BookingService.MAX_HELD_SEATS_PER_USER;
 
 @Component
 @RequiredArgsConstructor
@@ -36,13 +37,11 @@ import java.util.concurrent.ConcurrentHashMap;
 public class SeatHoldWebSocketHandler extends TextWebSocketHandler {
 
     private final BookingService bookingService;
-    private final InMemorySeatHoldService seatHoldService;
     private final UserService userService;
     private final JwtUtil jwtUtil;
     private final ObjectMapper objectMapper;
 
     private final Map<String, SessionContext> sessionsById = new ConcurrentHashMap<>();
-    private final Map<Long, Set<SessionContext>> sessionsByShow = new ConcurrentHashMap<>();
 
     @Override
     public void afterConnectionEstablished(WebSocketSession rawSession) throws Exception {
@@ -54,12 +53,12 @@ public class SeatHoldWebSocketHandler extends TextWebSocketHandler {
 
         WebSocketSession session = new ConcurrentWebSocketSessionDecorator(rawSession, 5000, 64 * 1024);
         SessionContext context = new SessionContext(session, showId);
-        sessionsById.put(rawSession.getId(), context);
-        sessionsByShow.computeIfAbsent(showId, ignored -> ConcurrentHashMap.newKeySet()).add(context);
-
         try {
-            List<Long> baseAvailable = bookingService.getPersistentlyAvailableSeatIds(showId);
-            sendAvailability(context, baseAvailable);
+            long readStarted = System.nanoTime();
+            sendAvailability(context, bookingService.getSeatAvailability(showId), readStarted);
+            if (session.isOpen()) {
+                sessionsById.put(rawSession.getId(), context);
+            }
         } catch (NotFoundException ex) {
             sendError(context, null, 404, ex.getMessage());
             rawSession.close(CloseStatus.BAD_DATA.withReason("Show not found"));
@@ -81,6 +80,10 @@ public class SeatHoldWebSocketHandler extends TextWebSocketHandler {
             return;
         }
 
+        if (payload == null || !payload.isObject()) {
+            sendError(context, null, 400, "WebSocket payload must be an object");
+            return;
+        }
         String type = payload.path("type").asText("");
         String requestId = payload.hasNonNull("requestId") ? payload.get("requestId").asText() : null;
 
@@ -102,47 +105,49 @@ public class SeatHoldWebSocketHandler extends TextWebSocketHandler {
         removeSession(rawSession.getId());
     }
 
-    @EventListener
-    public void onShowSeatAvailabilityChanged(ShowSeatAvailabilityChangedEvent event) {
-        Long showId = event.showId();
-        Set<SessionContext> contexts = sessionsByShow.get(showId);
-        if (contexts == null || contexts.isEmpty()) {
-            return;
-        }
-
-        List<Long> baseAvailable;
-        try {
-            baseAvailable = bookingService.getPersistentlyAvailableSeatIds(showId);
-        } catch (RuntimeException ex) {
-            log.warn("Could not load availability for show {}: {}", showId, ex.getMessage());
-            return;
-        }
-
-        for (SessionContext context : contexts) {
-            sendAvailability(context, baseAvailable);
-        }
+    // Refresh only subscribed shows. This also observes expiry and writes from other instances.
+    @Scheduled(fixedDelay = 1000)
+    public void refreshAvailability() {
+        var sessionsByShow = sessionsById.values().stream()
+                .collect(Collectors.groupingBy(context -> context.showId));
+        sessionsByShow.forEach((showId, contexts) -> {
+            try {
+                long readStarted = System.nanoTime();
+                var availability = bookingService.getSeatAvailability(showId);
+                contexts.forEach(context -> sendAvailability(context, availability, readStarted));
+            } catch (NotFoundException ex) {
+                contexts.forEach(context -> {
+                    sendError(context, null, 404, ex.getMessage());
+                    closeSession(context, CloseStatus.BAD_DATA.withReason("Show not found"));
+                });
+            } catch (RuntimeException ex) {
+                log.warn("Could not load seat availability for show {}", showId, ex);
+            }
+        });
     }
 
     private void handleAuth(SessionContext context, String requestId, String token) {
-        if (token == null || token.isBlank() || !jwtUtil.isValid(token)) {
-            context.userId = null;
-            sendError(context, requestId, 401, "Invalid or expired authentication token");
-            return;
-        }
         try {
             String email = jwtUtil.extractEmail(token);
+            Instant expiresAt = jwtUtil.extractExpiration(token);
             User user = userService.getUserByEmail(email);
-            context.userId = user.getId();
-            List<Long> baseAvailable = bookingService.getPersistentlyAvailableSeatIds(context.showId);
-            sendAvailability(context, baseAvailable);
+            synchronized (context) {
+                context.userId = user.getId();
+                context.authExpiresAt = expiresAt;
+                context.lastAvailability = null;
+                sendJson(context, Map.of("type", "AUTHENTICATED", "showId", context.showId));
+            }
         } catch (RuntimeException ex) {
-            context.userId = null;
-            sendError(context, requestId, 401, "Could not authenticate WebSocket session");
+            synchronized (context) {
+                context.userId = null;
+                context.authExpiresAt = Instant.EPOCH;
+                sendError(context, requestId, 401, "Invalid or expired authentication token");
+            }
         }
     }
 
     private void handleUpdateHolds(SessionContext context, String requestId, JsonNode seatIdsNode) {
-        Long userId = context.userId;
+        Long userId = context.authenticatedUserId();
         if (userId == null) {
             sendError(context, requestId, 401, "Authentication is required to hold seats");
             return;
@@ -152,9 +157,13 @@ public class SeatHoldWebSocketHandler extends TextWebSocketHandler {
             return;
         }
 
+        if (seatIdsNode.size() > MAX_HELD_SEATS_PER_USER) {
+            sendError(context, requestId, 400, "You can hold up to " + MAX_HELD_SEATS_PER_USER + " seats at a time");
+            return;
+        }
         List<Long> seatIds = new ArrayList<>();
         for (JsonNode node : seatIdsNode) {
-            if (node == null || !node.canConvertToLong()) {
+            if (!node.isIntegralNumber() || !node.canConvertToLong() || node.asLong() < 1) {
                 sendError(context, requestId, 400, "seatIds must contain valid numeric IDs");
                 return;
             }
@@ -169,7 +178,11 @@ public class SeatHoldWebSocketHandler extends TextWebSocketHandler {
             response.put("showId", context.showId);
             response.put("seatIds", seatIds);
             response.put("expiresAt", expiresAt.toString());
-            sendJson(context, response);
+            synchronized (context) {
+                context.lastHoldUpdate = System.nanoTime();
+                context.lastAvailability = null;
+                sendJson(context, response);
+            }
         } catch (SeatAlreadyBookedException ex) {
             sendError(context, requestId, 409, ex.getMessage());
         } catch (NotFoundException ex) {
@@ -179,20 +192,29 @@ public class SeatHoldWebSocketHandler extends TextWebSocketHandler {
         }
     }
 
-    private void sendAvailability(SessionContext context, List<Long> baseAvailable) {
-        Set<Long> heldByOthers = seatHoldService.getHeldSeatIds(context.showId, context.userId);
-        List<Long> availableSeatIds = baseAvailable.stream()
-                .filter(id -> !heldByOthers.contains(id))
-                .toList();
-        Set<Long> myHeldSeatIds = seatHoldService.getUserHeldSeatIds(context.showId, context.userId);
+    private void sendAvailability(SessionContext context, BookingService.SeatAvailability availability, long readStarted) {
+        synchronized (context) {
+            // Prevent a read that began before a local hold update from following its acknowledgement.
+            if (context.lastHoldUpdate != null && readStarted - context.lastHoldUpdate < 0) {
+                return;
+            }
+            Long userId = context.authenticatedUserId();
+            var availableIds = availability.availableSeats(userId).stream().map(Seat::getId).toList();
+            var heldIds = availability.heldSeatIds(userId);
+            var payload = Map.<String, Object>of(
+                    "type", "SEAT_AVAILABILITY",
+                    "showId", context.showId,
+                    "availableSeatIds", availableIds,
+                    "myHeldSeatIds", heldIds,
+                    "maxSeats", MAX_HELD_SEATS_PER_USER);
 
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("type", "SEAT_AVAILABILITY");
-        payload.put("showId", context.showId);
-        payload.put("availableSeatIds", availableSeatIds);
-        payload.put("myHeldSeatIds", myHeldSeatIds);
-        payload.put("maxSeats", InMemorySeatHoldService.MAX_HELD_SEATS_PER_USER);
-        sendJson(context, payload);
+            Instant now = Instant.now();
+            if (!payload.equals(context.lastAvailability) || !context.lastSentAt.plusSeconds(25).isAfter(now)) {
+                context.lastAvailability = payload;
+                context.lastSentAt = now;
+                sendJson(context, payload);
+            }
+        }
     }
 
     private void sendError(SessionContext context, String requestId, int status, String detail) {
@@ -213,21 +235,20 @@ public class SeatHoldWebSocketHandler extends TextWebSocketHandler {
             context.session.sendMessage(new TextMessage(objectMapper.writeValueAsString(payload)));
         } catch (IOException | IllegalStateException ex) {
             log.debug("Failed sending WebSocket message to session {}: {}", context.session.getId(), ex.getMessage());
-            removeSession(context.session.getId());
+            closeSession(context, CloseStatus.SERVER_ERROR);
         }
     }
 
     private void removeSession(String sessionId) {
-        SessionContext removed = sessionsById.remove(sessionId);
-        if (removed == null) {
-            return;
-        }
-        Set<SessionContext> contexts = sessionsByShow.get(removed.showId);
-        if (contexts != null) {
-            contexts.remove(removed);
-            if (contexts.isEmpty()) {
-                sessionsByShow.remove(removed.showId, contexts);
-            }
+        sessionsById.remove(sessionId);
+    }
+
+    private void closeSession(SessionContext context, CloseStatus status) {
+        removeSession(context.session.getId());
+        try {
+            context.session.close(status);
+        } catch (IOException ex) {
+            log.debug("Could not close seat WebSocket session {}", context.session.getId(), ex);
         }
     }
 
@@ -249,7 +270,15 @@ public class SeatHoldWebSocketHandler extends TextWebSocketHandler {
     private static final class SessionContext {
         private final WebSocketSession session;
         private final Long showId;
-        private volatile Long userId;
+        private Long userId;
+        private Instant authExpiresAt = Instant.EPOCH;
+        private Instant lastSentAt = Instant.EPOCH;
+        private Long lastHoldUpdate;
+        private Map<String, Object> lastAvailability;
+
+        private synchronized Long authenticatedUserId() {
+            return authExpiresAt.isAfter(Instant.now()) ? userId : null;
+        }
 
         private SessionContext(WebSocketSession session, Long showId) {
             this.session = session;

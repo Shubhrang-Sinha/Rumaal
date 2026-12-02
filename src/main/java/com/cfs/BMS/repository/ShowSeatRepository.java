@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.time.Instant;
 import java.util.List;
 
 public interface ShowSeatRepository extends JpaRepository<ShowSeat, Long> {
@@ -17,7 +18,10 @@ public interface ShowSeatRepository extends JpaRepository<ShowSeat, Long> {
   @Query("SELECT ss FROM ShowSeat ss WHERE ss.show.id = :showId AND ss.seat.id IN :seatIds")
   List<ShowSeat> lockByShowIdAndSeatIds(@Param("showId") Long showId, @Param("seatIds") List<Long> seatIds);
 
-  @Lock(LockModeType.PESSIMISTIC_WRITE)
-  @Query("SELECT ss FROM ShowSeat ss WHERE ss.show.id = :showId")
-  List<ShowSeat> lockByShowId(@Param("showId") Long showId);
+  @Query("""
+      select count(ss) from ShowSeat ss where ss.heldByUserId = :userId
+        and ss.show.id <> :showId and ss.status = com.cfs.BMS.enums.SeatHoldStatus.HOLD
+        and ss.holdExpiresAt > :now
+      """)
+  long countActiveHoldsOnOtherShows(Long userId, Long showId, Instant now);
 }

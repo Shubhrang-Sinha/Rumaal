@@ -36,4 +36,24 @@ public class ShowSeat {
     private Long version;
 
     private Instant holdExpiresAt;
+
+    @Column(name = "held_by_user_id")
+    private Long heldByUserId;
+
+    public boolean isHeldAt(Instant time) {
+        return status == SeatHoldStatus.HOLD && heldByUserId != null
+                && holdExpiresAt != null && holdExpiresAt.isAfter(time);
+    }
+
+    public void hold(Long userId, Instant expiresAt) {
+        status = SeatHoldStatus.HOLD;
+        heldByUserId = userId;
+        holdExpiresAt = expiresAt;
+    }
+
+    public void clearHold(SeatHoldStatus nextStatus) {
+        status = nextStatus;
+        heldByUserId = null;
+        holdExpiresAt = null;
+    }
 }
