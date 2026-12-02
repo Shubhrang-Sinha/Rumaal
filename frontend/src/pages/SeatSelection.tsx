@@ -24,6 +24,7 @@ const SeatSelection: React.FC = () => {
   const [availableSeatIds, setAvailableSeatIds] = useState<Set<number>>(new Set());
   const [selectedSeats, setSelectedSeats] = useState<SeatItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [updatingSeats, setUpdatingSeats] = useState(false);
   const [error, setError] = useState('');
   const [seatNotice, setSeatNotice] = useState('');
 
@@ -33,6 +34,7 @@ const SeatSelection: React.FC = () => {
   const [processingPayment, setProcessingPayment] = useState(false);
   const [paymentError, setPaymentError] = useState('');
   const idempotencyKeyRef = useRef<string | null>(null);
+  const updatingSeatsRef = useRef(false);
 
   useEffect(() => {
     idempotencyKeyRef.current = null;
@@ -66,13 +68,56 @@ const SeatSelection: React.FC = () => {
     }
   }, [showId]);
 
-  const toggleSeat = (seat: SeatItem) => {
+  const toggleSeat = async (seat: SeatItem) => {
+    if (updatingSeatsRef.current) return;
     setSeatNotice('');
-    if (selectedSeats.some(s => s.id === seat.id)) {
-      setSelectedSeats(selectedSeats.filter(s => s.id !== seat.id));
-    } else {
-      setSelectedSeats([...selectedSeats, seat]);
+    const nextSeats = selectedSeats.some(s => s.id === seat.id)
+      ? selectedSeats.filter(s => s.id !== seat.id)
+      : [...selectedSeats, seat];
+
+    const currentUserId = user?.userId || (user as any)?.id;
+    if (isAuthenticated && currentUserId && showId) {
+      if (!localStorage.getItem('bms_token')) {
+        setSeatNotice('Your login session has expired. Please sign in again to hold seats.');
+        setTimeout(() => {
+          navigate('/login', { state: { from: location } });
+        }, 1500);
+        return;
+      }
+      try {
+        updatingSeatsRef.current = true;
+        setUpdatingSeats(true);
+        await BookingAPI.updateSeatHolds(Number(showId), nextSeats.map(s => s.id));
+        setSelectedSeats(nextSeats);
+      } catch (err: any) {
+        const status = err.response?.status;
+        const detail = err.response?.data?.detail;
+        if (status === 401 || status === 403) {
+          setSeatNotice('Your login session has expired. Please sign in again to hold seats.');
+          setTimeout(() => {
+            navigate('/login', { state: { from: location } });
+          }, 1500);
+        } else {
+          setSeatNotice(detail || 'Could not hold this seat. Please refresh availability and try again.');
+          if (status === 409) {
+            try {
+              const availableData: SeatItem[] = await SeatAPI.getAvailableByShow(Number(showId));
+              const newAvailSet = new Set(availableData.map(availableSeat => availableSeat.id));
+              setAvailableSeatIds(newAvailSet);
+              setSelectedSeats(prev => prev.filter(s => newAvailSet.has(s.id)));
+            } catch {
+              setSeatNotice('That seat is no longer available, and availability could not be refreshed.');
+            }
+          }
+        }
+      } finally {
+        updatingSeatsRef.current = false;
+        setUpdatingSeats(false);
+      }
+      return;
     }
+
+    setSelectedSeats(nextSeats);
   };
 
   const getSeatPrice = (seatType: string) => {
@@ -85,10 +130,11 @@ const SeatSelection: React.FC = () => {
   const totalPrice = selectedSeats.reduce((sum, seat) => sum + getSeatPrice(seat.seatType), 0);
 
   const handleProceedToPay = () => {
-    if (!isAuthenticated) {
+    if (!isAuthenticated || !localStorage.getItem('bms_token')) {
       navigate('/login', { state: { from: location } });
       return;
     }
+    setPaymentError('');
     setIsPaymentOpen(true);
   };
 
@@ -151,10 +197,22 @@ const SeatSelection: React.FC = () => {
           setAvailableSeatIds(newAvailSet);
 
           const dropped = selectedSeats.filter(s => !newAvailSet.has(s.id));
+          let remaining = selectedSeats.filter(s => newAvailSet.has(s.id));
           if (dropped.length) {
-            setSelectedSeats(selectedSeats.filter(s => newAvailSet.has(s.id)));
+            if (remaining.length > 0) {
+              try {
+                await BookingAPI.updateSeatHolds(Number(showId), remaining.map(s => s.id));
+              } catch {
+                remaining = [];
+              }
+            }
+            setSelectedSeats(remaining);
             setIsPaymentOpen(false);
             setSeatNotice(`Seats ${dropped.map(s => s.seatNumber).join(', ')} were just booked. Choose another seat to continue.`);
+          } else {
+            setSelectedSeats([]);
+            setIsPaymentOpen(false);
+            setSeatNotice(detail || 'Your seat hold expired. Please reselect your seats to continue.');
           }
         } catch {
           setPaymentError('Could not refresh seat availability. Please try again.');
@@ -257,7 +315,7 @@ const SeatSelection: React.FC = () => {
                   return (
                     <button
                       key={seat.id}
-                      disabled={isOccupied}
+                      disabled={isOccupied || updatingSeats}
                       onClick={() => toggleSeat(seat)}
                       title={`${seat.seatNumber} (${seat.seatType}) - ₹${getSeatPrice(seat.seatType)}`}
                       style={{
@@ -270,7 +328,7 @@ const SeatSelection: React.FC = () => {
                         alignItems: 'center',
                         justifyContent: 'center',
                         transition: 'var(--transition)',
-                        cursor: isOccupied ? 'not-allowed' : 'pointer',
+                        cursor: isOccupied || updatingSeats ? 'not-allowed' : 'pointer',
                         transform: isSelected ? 'scale(1.1)' : 'scale(1)',
                         position: 'relative'
                       }}
@@ -290,7 +348,7 @@ const SeatSelection: React.FC = () => {
           {[
             { label: 'Available', color: 'transparent', border: '1px solid var(--glass-border)' },
             { label: 'Selected', color: 'var(--primary)', border: 'none' },
-            { label: 'Sold Out', color: '#1e293b', border: 'none' },
+            { label: 'Unavailable', color: '#1e293b', border: 'none' },
           ].map((item, i) => (
             <div key={i} style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
               <div style={{ width: '20px', height: '20px', borderRadius: '6px', background: item.color, border: item.border }}></div>
@@ -301,7 +359,7 @@ const SeatSelection: React.FC = () => {
 
         <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '0.5rem', marginTop: '2rem', color: 'rgba(255,255,255,0.4)', fontSize: '0.85rem' }}>
           <Info size={14} />
-          <span>Tickets are held with pessimistic locking to eliminate double bookings.</span>
+          <span>Signed-in selections are held for 5 minutes. Complete checkout before the hold expires.</span>
         </div>
       </div>
 
@@ -342,8 +400,9 @@ const SeatSelection: React.FC = () => {
           
           <button 
             onClick={handleProceedToPay}
+            disabled={updatingSeats}
             className="btn-primary" 
-            style={{ padding: '0.9rem 2.5rem', fontSize: '1.1rem', borderRadius: '16px', cursor: 'pointer' }}
+            style={{ padding: '0.9rem 2.5rem', fontSize: '1.1rem', borderRadius: '16px', cursor: updatingSeats ? 'not-allowed' : 'pointer' }}
           >
             Proceed to Pay
             <CreditCard size={20} />

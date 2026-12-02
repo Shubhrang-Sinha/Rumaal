@@ -84,6 +84,10 @@ export const SeatAPI = {
 };
 
 export const BookingAPI = {
+  updateSeatHolds: async (showId: number, seatIds: number[]) => {
+    const response = await api.put(`/bookings/show/${showId}/holds`, { seatIds });
+    return response.data;
+  },
   create: async (payload: { userId: number; showId: number; seatIds: number[]; idempotencyKey?: string }) => {
     const response = await api.post('/bookings', payload, {
       headers: payload.idempotencyKey ? { 'Idempotency-Key': payload.idempotencyKey } : {}

@@ -16,7 +16,9 @@
 
 **Rumaal** is a production-grade, full-stack movie ticketing platform built from the ground up to solve the hardest problem in ticketing: **concurrency-safe seat inventory under extreme flash-sale load**.
 
-Traditional booking applications suffer from *check-then-act* race conditions where two simultaneous users can select and pay for the same seat at the exact same millisecond. Rumaal eliminates this with a dedicated per-show inventory ledger, PostgreSQL row-level pessimistic locking (`PESSIMISTIC_WRITE`), database uniqueness constraints, and strict idempotency handling.
+Traditional booking applications suffer from *check-then-act* race conditions where two simultaneous users can select and pay for the same seat at the exact same millisecond. Rumaal combines five-minute in-memory holds during checkout with a dedicated per-show inventory ledger, PostgreSQL row-level pessimistic locking (`PESSIMISTIC_WRITE`), database uniqueness constraints, and strict idempotency handling.
+
+Signed-in users acquire a five-minute, in-memory hold as soon as they select seats. Holds are not written to PostgreSQL; expired holds become available again, and only a completed checkout creates a durable booking. The in-memory registry is per backend process, so this demo configuration should run a single backend instance.
 
 The system is paired with real-time theatrical synchronization via **The Movie Database (TMDB) API**, pulling live in-theatre releases, authentic cast & crew, posters, and generating conflict-free show schedules across screens.
 
@@ -25,6 +27,7 @@ The system is paired with real-time theatrical synchronization via **The Movie D
 ## Key Features
 
 ### 1. Concurrency-Safe Booking Engine
+- **Five-Minute Seat Holds**: Selecting seats while signed in reserves them in backend memory for five minutes. Other users see the held seats as unavailable; deselecting releases them.
 - **Per-Show Seat Ledger (`show_seats`)**: Every show maps its screen seats into an inventory table with atomic status tracking (`AVAILABLE`, `BOOKED`).
 - **Pessimistic Write Locks**: Concurrent booking attempts acquire `PESSIMISTIC_WRITE` (`SELECT ... FOR UPDATE`) locks on candidate seat rows within an active database transaction.
 - **Database-Enforced Uniqueness**: `UNIQUE(show_id, seat_id)` constraint ensures the database itself is the ultimate arbiter against double bookings.
@@ -41,7 +44,8 @@ The system is paired with real-time theatrical synchronization via **The Movie D
 ### 3. Production Security & Data Isolation
 - **Authentication**: Stateless JWT access tokens with BCrypt-12 password hashing.
 - **Strict Principal Ownership Checks**:
-  - `POST /api/bookings`: Automatically derives the booking user ID from the authenticated Spring Security `Principal` (ignoring spoofed payload IDs).
+  - `PUT /api/bookings/show/{showId}/holds`: Binds five-minute holds to the authenticated Spring Security `Principal`; a user can replace only their own holds.
+  - `POST /api/bookings`: Requires active holds and derives the booking user ID from the authenticated principal (ignoring spoofed payload IDs).
   - `GET /api/bookings/{id}`, `GET /api/bookings/user/{userId}`, and `PUT /api/bookings/{id}/cancel`: Rejects unauthorized access with HTTP 403 `AccessDeniedException` unless the requester owns the record or holds the `ADMIN` role.
 - **Sensitive Field Sanitization**: Sensitive user attributes (`password`, `phone`, `role`) are protected via Jackson serialization controls and never exposed in booking payloads.
 - **RFC 7807 Problem Details**: Structured error formats with canonical machine-readable URI types and clear diagnostic messages.
@@ -65,30 +69,26 @@ sequenceDiagram
     participant API as Rumaal API (Spring Boot)
     participant DB as PostgreSQL (BMS Database)
 
-    Note over User1,User2: Both click "Confirm & Pay" for Seat C-5 at the exact same millisecond
-    User1->>API: POST /api/bookings { showId: 10, seatIds: [42], idempotencyKey: "uuid-1" }
-    User2->>API: POST /api/bookings { showId: 10, seatIds: [42], idempotencyKey: "uuid-2" }
+    Note over User1,User2: Both select Seat C-5
+    User1->>API: PUT /api/bookings/show/10/holds { seatIds: [42] }
+    User2->>API: PUT /api/bookings/show/10/holds { seatIds: [42] }
 
     activate API
+    Note over API: Atomic in-memory hold succeeds for User 1 and conflicts for User 2 (5-minute TTL)
+    API-->>User1: HTTP 200 (seat held)
+    API-->>User2: HTTP 409 Conflict (seat temporarily held)
+    Note over User1: Completes simulated payment before the hold expires
+    User1->>API: POST /api/bookings { showId: 10, seatIds: [42], idempotencyKey: "uuid-1" }
     API->>DB: BEGIN TRANSACTION (Tx 1)
     API->>DB: SELECT * FROM show_seats WHERE show_id=10 AND seat_id=42 FOR UPDATE
     Note over DB: Tx 1 acquires Row Lock on Seat C-5
-
-    API->>DB: BEGIN TRANSACTION (Tx 2)
-    API->>DB: SELECT * FROM show_seats WHERE show_id=10 AND seat_id=42 FOR UPDATE
-    Note over DB: Tx 2 is BLOCKED waiting for Tx 1 lock release
-
     Note over API: Tx 1 verifies status == AVAILABLE
     API->>DB: UPDATE show_seats SET status='BOOKED' WHERE show_id=10 AND seat_id=42
     API->>DB: INSERT INTO bookings (idempotency_key, total, status) VALUES ('uuid-1', 250, 'CONFIRMED')
     API->>DB: COMMIT TRANSACTION (Tx 1)
     API-->>User1: HTTP 201 Created (Booking Confirmed + E-Ticket)
 
-    Note over DB: Tx 2 unblocks and reads Seat C-5
-    Note over API: Tx 2 detects status == 'BOOKED'
-    API->>DB: ROLLBACK TRANSACTION (Tx 2)
     deactivate API
-    API-->>User2: HTTP 409 Conflict ("Seat with id 42 is already booked")
 ```
 
 ---
@@ -189,7 +189,8 @@ Base path: `/api` (or versioned `/api/v1`). Interactive Swagger UI documentation
 | Method | Endpoint | Access | Description |
 |---|---|---|---|
 | `GET` | `/api/bookings/show/{showId}/available-seats` | Public | Live available seat IDs for a given show |
-| `POST` | `/api/bookings` | Authenticated | Create a booking with idempotent retries (`Idempotency-Key` supported) |
+| `PUT` | `/api/bookings/show/{showId}/holds` | Authenticated | Replace temporary in-memory seat holds (five-minute TTL) |
+| `POST` | `/api/bookings` | Authenticated | Confirm a booking for currently held seats (`Idempotency-Key` supported) |
 | `GET` | `/api/bookings/{id}` | Authenticated (Owner/Admin) | Retrieve e-ticket booking pass |
 | `GET` | `/api/bookings/user/{userId}` | Authenticated (Owner/Admin) | Paginated history of reservations for current user |
 | `PUT` | `/api/bookings/{id}/cancel` | Authenticated (Owner/Admin) | Cancel reservation and release seats back to inventory |

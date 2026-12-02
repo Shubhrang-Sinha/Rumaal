@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import {
-  authorization, availableSeats, book, cancel, demoMovie, demoShows, json, newAccount, registerAndSignIn,
+  authorization, availableSeats, book, cancel, demoMovie, demoShows, holdSeats, json, newAccount, registerAndSignIn,
 } from './fixtures.mjs';
 
 test('catalog filters lead to seven days of bookable shows', async ({ request }) => {
@@ -40,6 +40,11 @@ test('confirmed tickets have the tier total, support retries, and release seats 
   const available = await availableSeats(request, show.id);
   const seatIds = ['REGULAR', 'PREMIUM', 'VIP'].map(tier => available.find(seat => seat.seatType === tier).id);
   const key = randomUUID();
+  await json(await book(request, customer, show.id, seatIds, key), 409);
+  await json(await holdSeats(request, customer, show.id, seatIds), 200);
+  await json(await holdSeats(request, other, show.id, [seatIds[0]]), 409);
+  for (const seat of await availableSeats(request, show.id, other)) expect(seatIds).not.toContain(seat.id);
+  expect((await availableSeats(request, show.id, customer)).map(seat => seat.id)).toEqual(expect.arrayContaining(seatIds));
   const created = await json(await book(request, customer, show.id, seatIds, key), 201);
   try {
     expect(created.status).toBe('CONFIRMED');
@@ -54,12 +59,13 @@ test('confirmed tickets have the tier total, support retries, and release seats 
     const history = await json(await request.get(`/api/bookings/user/${customer.userId}`, authorization(customer)));
     expect(history.content.map(booking => booking.id)).toEqual([created.id]);
     for (const seat of await availableSeats(request, show.id)) expect(seatIds).not.toContain(seat.id);
-    await json(await book(request, other, show.id, [seatIds[0]]), 409);
+    await json(await holdSeats(request, other, show.id, [seatIds[0]]), 409);
   } finally {
     expect((await json(await cancel(request, customer, created.id))).status).toBe('CANCELLED');
   }
   expect((await availableSeats(request, show.id)).map(seat => seat.id)).toEqual(expect.arrayContaining(seatIds));
 
+  await json(await holdSeats(request, other, show.id, seatIds), 200);
   const rebooked = await json(await book(request, other, show.id, seatIds), 201);
   await json(await cancel(request, other, rebooked.id));
 });
@@ -68,7 +74,10 @@ test('two customers requesting the same seat concurrently produce one booking', 
   const customers = await Promise.all([registerAndSignIn(request), registerAndSignIn(request)]);
   const [show] = await demoShows(request);
   const [seat] = await availableSeats(request, show.id);
-  const responses = await Promise.all(customers.map(customer => book(request, customer, show.id, [seat.id])));
+  const responses = await Promise.all(customers.map(async customer => {
+    const hold = await holdSeats(request, customer, show.id, [seat.id]);
+    return hold.ok() ? book(request, customer, show.id, [seat.id]) : hold;
+  }));
   try {
     expect(responses.map(response => response.status()).sort()).toEqual([201, 409]);
     expect((await availableSeats(request, show.id)).map(available => available.id)).not.toContain(seat.id);

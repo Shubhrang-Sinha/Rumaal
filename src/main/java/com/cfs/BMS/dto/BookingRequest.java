@@ -23,7 +23,7 @@ public class BookingRequest {
     private Long showId;
 
     @NotEmpty
-    private List<Long> seatIds;
+    private List<@NotNull Long> seatIds;
 
     /** Client-generated key for safe retries. Optional — server generates if absent. */
     private UUID idempotencyKey;

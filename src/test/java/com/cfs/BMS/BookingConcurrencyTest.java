@@ -62,8 +62,10 @@ class BookingConcurrencyTest {
         Future<?> f1 = pool.submit(() -> {
             start.await();
             try {
-                bookingService.createBooking(new BookingRequest(
-                        user.getId(), show.getId(), List.of(seat.getId()), UUID.randomUUID()));
+                BookingRequest request = new BookingRequest(
+                        user.getId(), show.getId(), List.of(seat.getId()), UUID.randomUUID());
+                bookingService.updateSeatHolds(show.getId(), user.getId(), request.getSeatIds());
+                bookingService.createBooking(request, user.getId());
                 wins.incrementAndGet();
             } catch (SeatAlreadyBookedException e) { conflicts.incrementAndGet(); }
             return null;
@@ -71,8 +73,10 @@ class BookingConcurrencyTest {
         Future<?> f2 = pool.submit(() -> {
             start.await();
             try {
-                bookingService.createBooking(new BookingRequest(
-                        user2.getId(), show.getId(), List.of(seat.getId()), UUID.randomUUID()));
+                BookingRequest request = new BookingRequest(
+                        user2.getId(), show.getId(), List.of(seat.getId()), UUID.randomUUID());
+                bookingService.updateSeatHolds(show.getId(), user2.getId(), request.getSeatIds());
+                bookingService.createBooking(request, user2.getId());
                 wins.incrementAndGet();
             } catch (SeatAlreadyBookedException e) { conflicts.incrementAndGet(); }
             return null;
@@ -99,9 +103,56 @@ class BookingConcurrencyTest {
                 .ticketPrice(300.0).build());
 
         UUID key = UUID.randomUUID();
-        var b1 = bookingService.createBooking(new BookingRequest(user.getId(), show.getId(), List.of(seat.getId()), key));
-        var b2 = bookingService.createBooking(new BookingRequest(user.getId(), show.getId(), List.of(seat.getId()), key));
+        BookingRequest request = new BookingRequest(user.getId(), show.getId(), List.of(seat.getId()), key);
+        bookingService.updateSeatHolds(show.getId(), user.getId(), request.getSeatIds());
+        var b1 = bookingService.createBooking(request, user.getId());
+        var b2 = bookingService.createBooking(request, user.getId());
         assertEquals(b1.getId(), b2.getId());
         assertEquals(1, bookingRepository.findAll().size());
+    }
+
+    @Test
+    void createBookingWithoutHold_isRejectedWithConflict() {
+        User user = userService.register(new UserRequest("D", "d+" + UUID.randomUUID() + "@x.com", "password123", "996"));
+        City city = cityRepository.save(City.builder().name("C" + UUID.randomUUID()).state("S").build());
+        Theater theater = theaterRepository.save(Theater.builder().name("T3").address("A").city(city).build());
+        Screen screen = screenRepository.save(Screen.builder().name("S3").totalSeats(10).theater(theater).build());
+        Seat seat = seatRepository.save(Seat.builder().seatNumber("A1").row("A").col(1).seatType(SeatType.REGULAR).screen(screen).build());
+        Movie movie = movieRepository.save(Movie.builder().title("M3").genre("Action").language("Hindi").durationMinutes(120).build());
+        Show show = showRepository.save(Show.builder().movie(movie).screen(screen)
+                .showDate(LocalDate.now()).startTime(LocalTime.of(18, 0)).endTime(LocalTime.of(20, 0))
+                .ticketPrice(300.0).build());
+        showSeatRepository.save(ShowSeat.builder().show(show).seat(seat).status(SeatHoldStatus.AVAILABLE).build());
+
+        BookingRequest request = new BookingRequest(user.getId(), show.getId(), List.of(seat.getId()), UUID.randomUUID());
+        assertThrows(SeatAlreadyBookedException.class, () -> bookingService.createBooking(request, user.getId()));
+        assertEquals(0, bookingRepository.findAll().size());
+    }
+
+    @Test
+    void seatHoldLifecycle_blocksOtherUsersUntilDeselected() {
+        User holder = userService.register(new UserRequest("E", "e+" + UUID.randomUUID() + "@x.com", "password123", "995"));
+        User other = userService.register(new UserRequest("F", "f+" + UUID.randomUUID() + "@x.com", "password123", "994"));
+        City city = cityRepository.save(City.builder().name("C" + UUID.randomUUID()).state("S").build());
+        Theater theater = theaterRepository.save(Theater.builder().name("T4").address("A").city(city).build());
+        Screen screen = screenRepository.save(Screen.builder().name("S4").totalSeats(10).theater(theater).build());
+        Seat seat = seatRepository.save(Seat.builder().seatNumber("A1").row("A").col(1).seatType(SeatType.REGULAR).screen(screen).build());
+        Movie movie = movieRepository.save(Movie.builder().title("M4").genre("Action").language("Hindi").durationMinutes(120).build());
+        Show show = showRepository.save(Show.builder().movie(movie).screen(screen)
+                .showDate(LocalDate.now()).startTime(LocalTime.of(20, 0)).endTime(LocalTime.of(22, 0))
+                .ticketPrice(300.0).build());
+        showSeatRepository.save(ShowSeat.builder().show(show).seat(seat).status(SeatHoldStatus.AVAILABLE).build());
+
+        bookingService.updateSeatHolds(show.getId(), holder.getId(), List.of(seat.getId()));
+        assertTrue(bookingService.getAvailableSeats(show.getId(), other.getId()).isEmpty());
+        assertEquals(List.of(seat.getId()),
+                bookingService.getAvailableSeats(show.getId(), holder.getId()).stream().map(Seat::getId).toList());
+        assertThrows(SeatAlreadyBookedException.class,
+                () -> bookingService.updateSeatHolds(show.getId(), other.getId(), List.of(seat.getId())));
+
+        bookingService.updateSeatHolds(show.getId(), holder.getId(), List.of());
+        assertEquals(List.of(seat.getId()),
+                bookingService.getAvailableSeats(show.getId(), other.getId()).stream().map(Seat::getId).toList());
+        assertDoesNotThrow(() -> bookingService.updateSeatHolds(show.getId(), other.getId(), List.of(seat.getId())));
     }
 }

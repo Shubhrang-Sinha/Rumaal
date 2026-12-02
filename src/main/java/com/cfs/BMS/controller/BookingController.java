@@ -2,6 +2,7 @@ package com.cfs.BMS.controller;
 
 
 import com.cfs.BMS.dto.BookingRequest;
+import com.cfs.BMS.dto.SeatHoldRequest;
 import com.cfs.BMS.entity.Booking;
 import com.cfs.BMS.entity.Seat;
 import com.cfs.BMS.entity.User;
@@ -20,6 +21,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.annotation.*;
 
 import java.security.Principal;
+import java.time.Instant;
 import java.util.List;
 
 @RestController
@@ -32,19 +34,18 @@ public class BookingController {
     private final UserService userService;
 
     @PostMapping
-    @Operation(summary = "Create a new booking (idempotent via Idempotency-Key or body key)")
+    @Operation(summary = "Confirm held seats (idempotent via Idempotency-Key or body key)")
     public ResponseEntity<Booking> createBooking(@Valid @RequestBody BookingRequest request,
                                                 @RequestHeader(value = "Idempotency-Key", required = false) String idemHeader,
                                                 Principal principal) {
-        if (principal != null) {
-            User authUser = userService.getUserByEmail(principal.getName());
-            request.setUserId(authUser.getId());
-        }
         if (request.getIdempotencyKey() == null && idemHeader != null) {
             try { request.setIdempotencyKey(java.util.UUID.fromString(idemHeader)); }
             catch (IllegalArgumentException ignored) { }
         }
-        return ResponseEntity.status(HttpStatus.CREATED).body(bookingService.createBooking(request));
+        User authUser = requireAuthenticatedUser(principal);
+        request.setUserId(authUser.getId());
+        return ResponseEntity.status(HttpStatus.CREATED).body(
+                bookingService.createBooking(request, authUser.getId()));
     }
 
     @GetMapping("/{id}")
@@ -89,7 +90,24 @@ public class BookingController {
 
     @GetMapping("/show/{showId}/available-seats")
     @Operation(summary = "Get available seats for a show")
-    public ResponseEntity<List<Seat>> getAvailableSeats(@PathVariable Long showId) {
-        return ResponseEntity.ok(bookingService.getAvailableSeats(showId));
+    public ResponseEntity<List<Seat>> getAvailableSeats(@PathVariable Long showId, Principal principal) {
+        Long userId = principal == null ? null : userService.getUserByEmail(principal.getName()).getId();
+        return ResponseEntity.ok(bookingService.getAvailableSeats(showId, userId));
+    }
+
+    @PutMapping("/show/{showId}/holds")
+    @Operation(summary = "Replace the authenticated user's temporary seat holds")
+    public ResponseEntity<Instant> updateSeatHolds(@PathVariable Long showId,
+                                                  @Valid @RequestBody SeatHoldRequest request,
+                                                  Principal principal) {
+        User authUser = requireAuthenticatedUser(principal);
+        return ResponseEntity.ok(bookingService.updateSeatHolds(showId, authUser.getId(), request.getSeatIds()));
+    }
+
+    private User requireAuthenticatedUser(Principal principal) {
+        if (principal == null || principal.getName() == null) {
+            throw new AccessDeniedException("Authentication is required");
+        }
+        return userService.getUserByEmail(principal.getName());
     }
 }

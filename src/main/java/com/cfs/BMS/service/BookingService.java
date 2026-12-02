@@ -16,6 +16,8 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -30,32 +32,61 @@ public class BookingService {
     private final ShowSeatRepository showSeatRepository;
     private final UserService userService;
     private final ShowService showService;
+    private final InMemorySeatHoldService seatHoldService;
 
     /**
      * Concurrency-safe booking:
-     * 1. Idempotency short-circuit (safe retries).
-     * 2. PESSIMISTIC_WRITE lock on show_seats rows for (showId, seatIds).
-     * 3. Validate seat belongs to show's screen + status AVAILABLE.
-     * 4. Mark BOOKED + persist Booking in same TX. Unique (show_id,seat_id)
+     * 1. Require active holds owned by the authenticated user.
+     * 2. Idempotency short-circuit (safe retries).
+     * 3. PESSIMISTIC_WRITE lock on show_seats rows for (showId, seatIds).
+     * 4. Validate seat belongs to show's screen + status AVAILABLE.
+     * 5. Mark BOOKED + persist Booking in same TX. Unique (show_id,seat_id)
      *    + idempotency_key guard rails at DB level.
      */
     @Transactional
     public Booking createBooking(BookingRequest request) {
-        if (request.getSeatIds() == null || request.getSeatIds().isEmpty())
-            throw new IllegalArgumentException("seatIds must not be empty");
-        Set<Long> distinct = new HashSet<>(request.getSeatIds());
-        if (distinct.size() != request.getSeatIds().size())
-            throw new IllegalArgumentException("Duplicate seatIds in request");
+        return createBooking(request, request.getUserId());
+    }
+
+    @Transactional
+    public Booking createBooking(BookingRequest request, Long authenticatedUserId) {
+        if (authenticatedUserId == null)
+            throw new IllegalArgumentException("userId must not be null");
+        request.setUserId(authenticatedUserId);
+        Set<Long> seatIds = parseDistinctSeatIds(request.getSeatIds(), false);
 
         UUID key = request.getIdempotencyKey();
         if (key != null) {
             var existing = bookingRepository.findByIdempotencyKey(key);
-            if (existing.isPresent()) return existing.get();
+            if (existing.isPresent()) {
+                Booking booking = existing.get();
+                if (!booking.getUser().getId().equals(authenticatedUserId)) {
+                    throw new org.springframework.security.access.AccessDeniedException(
+                            "You are not authorized to use this idempotency key");
+                }
+                return booking;
+            }
         }
 
-        User user = userService.getUserById(request.getUserId());
+        seatHoldService.requireHolds(request.getShowId(), authenticatedUserId, seatIds);
+        Booking booking = createBookingInternal(request, authenticatedUserId, List.copyOf(seatIds), key);
+        Long showId = request.getShowId();
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    seatHoldService.releaseHolds(showId, authenticatedUserId, seatIds);
+                }
+            });
+        } else {
+            seatHoldService.releaseHolds(showId, authenticatedUserId, seatIds);
+        }
+        return booking;
+    }
+
+    private Booking createBookingInternal(BookingRequest request, Long authenticatedUserId, List<Long> seatIds, UUID key) {
+        User user = userService.getUserById(authenticatedUserId);
         Show show = showService.getShowById(request.getShowId());
-        List<Long> seatIds = List.copyOf(distinct);
 
         // Fast path: legacy bookings (pre-ShowSeat rows) — check confirmed seats.
         List<ShowSeat> locked = showSeatRepository.lockByShowIdAndSeatIds(show.getId(), seatIds);
@@ -167,16 +198,56 @@ public class BookingService {
 
     @Transactional(readOnly = true)
     public List<Seat> getAvailableSeats(Long showId) {
+        return getAvailableSeats(showId, null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<Seat> getAvailableSeats(Long showId, Long userId) {
         Show show = showService.getShowById(showId);
         List<Seat> allSeats = seatRepository.findByScreenId(show.getScreen().getId());
+        Set<Long> temporarilyHeld = seatHoldService.getHeldSeatIds(showId, userId);
+        Set<Long> blocked = new HashSet<>(temporarilyHeld);
         // Prefer inventory table when populated.
         List<ShowSeat> rows = showSeatRepository.findByShowId(showId);
         if (!rows.isEmpty()) {
-            Set<Long> blocked = new HashSet<>();
             rows.forEach(r -> { if (r.getStatus() != SeatHoldStatus.AVAILABLE) blocked.add(r.getSeat().getId()); });
-            return allSeats.stream().filter(s -> !blocked.contains(s.getId())).toList();
+        } else {
+            blocked.addAll(bookingRepository.findConfirmedSeatIdsByShowId(showId));
         }
-        List<Long> taken = bookingRepository.findConfirmedSeatIdsByShowId(showId);
-        return allSeats.stream().filter(s -> !taken.contains(s.getId())).toList();
+        return allSeats.stream().filter(s -> !blocked.contains(s.getId())).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public java.time.Instant updateSeatHolds(Long showId, Long userId, List<Long> requestedSeatIds) {
+        if (showId == null)
+            throw new IllegalArgumentException("showId must not be null");
+        if (userId == null)
+            throw new IllegalArgumentException("userId must not be null");
+        Set<Long> distinct = parseDistinctSeatIds(requestedSeatIds, true);
+
+        List<Seat> available = getAvailableSeats(showId, userId);
+        Map<Long, Seat> availableById = new HashMap<>();
+        available.forEach(seat -> availableById.put(seat.getId(), seat));
+        for (Long seatId : distinct) {
+            if (!availableById.containsKey(seatId)) {
+                throw new SeatAlreadyBookedException("Seat with id " + seatId + " is not available");
+            }
+        }
+        return seatHoldService.replaceHolds(showId, userId, distinct);
+    }
+
+    private Set<Long> parseDistinctSeatIds(List<Long> requestedSeatIds, boolean allowEmpty) {
+        if (requestedSeatIds == null)
+            throw new IllegalArgumentException("seatIds must not be null");
+        if (!allowEmpty && requestedSeatIds.isEmpty())
+            throw new IllegalArgumentException("seatIds must not be empty");
+        Set<Long> distinct = new HashSet<>();
+        for (Long seatId : requestedSeatIds) {
+            if (seatId == null)
+                throw new IllegalArgumentException("seatIds must not contain null");
+            if (!distinct.add(seatId))
+                throw new IllegalArgumentException("Duplicate seatIds in request");
+        }
+        return distinct;
     }
 }

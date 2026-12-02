@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { availableSeats, book, cancel, demoMovie, demoShows, json, newAccount, registerAndSignIn } from './fixtures.mjs';
+import { availableSeats, book, cancel, demoMovie, demoShows, holdSeats, json, newAccount, registerAndSignIn } from './fixtures.mjs';
 
 test.beforeEach(async ({ page, baseURL }) => {
   // Keep the acceptance tests independent of external poster, font, and QR services.
@@ -47,12 +47,11 @@ test('a stale seat selection recovers in place after another customer books it',
   await page.goto(`/book/${show.id}`);
   const selected = page.getByTitle(new RegExp(`^${first.seatNumber} `));
   const alternative = page.getByTitle(new RegExp(`^${second.seatNumber} `));
-  await selected.click();
-  await page.getByRole('button', { name: 'Proceed to Pay' }).click();
+  await json(await holdSeats(request, rival, show.id, [first.id]), 200);
   const rivalBooking = await json(await book(request, rival, show.id, [first.id]), 201);
   try {
-    await page.getByRole('button', { name: /Pay .+ & Confirm/ }).click();
-    await expect(page.getByRole('alert')).toContainText('Choose another seat to continue');
+    await selected.click();
+    await expect(page.getByRole('alert')).toContainText('not available');
     await expect(selected).toBeDisabled();
     await expect(alternative).toBeEnabled();
     await alternative.click();

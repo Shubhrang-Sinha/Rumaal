@@ -33,8 +33,16 @@ export function authorization(account) {
   return { headers: { Authorization: `Bearer ${account.accessToken}` } };
 }
 
-export function availableSeats(request, showId) {
-  return request.get(`/api/bookings/show/${showId}/available-seats`).then(response => json(response));
+export function availableSeats(request, showId, account) {
+  const options = account ? authorization(account) : undefined;
+  return request.get(`/api/bookings/show/${showId}/available-seats`, options).then(response => json(response));
+}
+
+export function holdSeats(request, account, showId, seatIds) {
+  return request.put(`/api/bookings/show/${showId}/holds`, {
+    ...authorization(account),
+    data: { seatIds },
+  });
 }
 
 export function book(request, account, showId, seatIds, key = randomUUID()) {
