@@ -48,10 +48,9 @@ test('a stale seat selection recovers in place after another customer books it',
   const selected = page.getByTitle(new RegExp(`^${first.seatNumber} `));
   const alternative = page.getByTitle(new RegExp(`^${second.seatNumber} `));
   await json(await holdSeats(request, rival, show.id, [first.id]), 200);
+  await expect(selected).toBeDisabled();
   const rivalBooking = await json(await book(request, rival, show.id, [first.id]), 201);
   try {
-    await selected.click();
-    await expect(page.getByRole('alert')).toContainText('not available');
     await expect(selected).toBeDisabled();
     await expect(alternative).toBeEnabled();
     await alternative.click();
@@ -59,4 +58,5 @@ test('a stale seat selection recovers in place after another customer books it',
   } finally {
     await json(await cancel(request, rival, rivalBooking.id));
   }
+  await expect(selected).toBeEnabled();
 });

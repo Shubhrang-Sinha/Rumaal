@@ -1,6 +1,9 @@
 package com.cfs.BMS.service;
 
+import com.cfs.BMS.event.ShowSeatAvailabilityChangedEvent;
 import com.cfs.BMS.exception.SeatAlreadyBookedException;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -16,17 +19,29 @@ import java.util.Set;
 @Service
 public class InMemorySeatHoldService {
 
+    public static final int MAX_HELD_SEATS_PER_USER = 10;
     private static final Duration HOLD_TTL = Duration.ofMinutes(5);
 
     private final Map<SeatKey, Hold> holds = new HashMap<>();
     private final Clock clock;
+    private final ApplicationEventPublisher eventPublisher;
 
     public InMemorySeatHoldService() {
-        this(Clock.systemUTC());
+        this(Clock.systemUTC(), null);
     }
 
     InMemorySeatHoldService(Clock clock) {
+        this(clock, null);
+    }
+
+    @Autowired
+    public InMemorySeatHoldService(ApplicationEventPublisher eventPublisher) {
+        this(Clock.systemUTC(), eventPublisher);
+    }
+
+    InMemorySeatHoldService(Clock clock, ApplicationEventPublisher eventPublisher) {
         this.clock = clock;
+        this.eventPublisher = eventPublisher;
     }
 
     public synchronized Instant replaceHolds(Long showId, Long userId, Set<Long> seatIds) {
@@ -35,6 +50,15 @@ public class InMemorySeatHoldService {
         Objects.requireNonNull(seatIds, "seatIds must not be null");
         Instant now = clock.instant();
         removeExpired(now);
+
+        long heldOnOtherShows = holds.entrySet().stream()
+                .filter(entry -> !entry.getKey().showId().equals(showId) && entry.getValue().userId().equals(userId))
+                .count();
+        if (heldOnOtherShows + seatIds.size() > MAX_HELD_SEATS_PER_USER) {
+            throw new IllegalArgumentException(
+                    "You can hold up to " + MAX_HELD_SEATS_PER_USER + " seats at a time");
+        }
+
         for (Long seatId : seatIds) {
             Objects.requireNonNull(seatId, "seatIds must not contain null");
             Hold current = holds.get(new SeatKey(showId, seatId));
@@ -79,6 +103,21 @@ public class InMemorySeatHoldService {
         return seatIds;
     }
 
+    public synchronized Set<Long> getUserHeldSeatIds(Long showId, Long userId) {
+        if (showId == null || userId == null) {
+            return Set.of();
+        }
+        Instant now = clock.instant();
+        removeExpired(now);
+        Set<Long> seatIds = new HashSet<>();
+        holds.forEach((key, hold) -> {
+            if (key.showId().equals(showId) && hold.userId().equals(userId)) {
+                seatIds.add(key.seatId());
+            }
+        });
+        return seatIds;
+    }
+
     public synchronized void releaseHolds(Long showId, Long userId) {
         removeExpired(clock.instant());
         holds.entrySet().removeIf(entry ->
@@ -102,13 +141,29 @@ public class InMemorySeatHoldService {
         }
     }
 
-    @Scheduled(fixedDelay = 60_000)
-    public synchronized void removeExpiredHolds() {
-        removeExpired(clock.instant());
+    @Scheduled(fixedDelay = 15_000)
+    public void removeExpiredHolds() {
+        Set<Long> expiredShowIds;
+        synchronized (this) {
+            expiredShowIds = removeExpired(clock.instant());
+        }
+        if (eventPublisher != null) {
+            for (Long showId : expiredShowIds) {
+                eventPublisher.publishEvent(new ShowSeatAvailabilityChangedEvent(showId));
+            }
+        }
     }
 
-    private void removeExpired(Instant now) {
-        holds.entrySet().removeIf(entry -> !entry.getValue().expiresAt().isAfter(now));
+    private Set<Long> removeExpired(Instant now) {
+        Set<Long> expiredShowIds = new HashSet<>();
+        holds.entrySet().removeIf(entry -> {
+            boolean expired = !entry.getValue().expiresAt().isAfter(now);
+            if (expired) {
+                expiredShowIds.add(entry.getKey().showId());
+            }
+            return expired;
+        });
+        return expiredShowIds;
     }
 
     private record SeatKey(Long showId, Long seatId) { }

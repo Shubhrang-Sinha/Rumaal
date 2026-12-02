@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import Navbar from '../components/Navbar';
 import { Armchair, ChevronLeft, CreditCard, Info, AlertCircle, CheckCircle2, Loader2, X, ShieldCheck } from 'lucide-react';
-import { ShowAPI, SeatAPI, BookingAPI } from '../services/api';
+import { ShowAPI, SeatAPI, BookingAPI, getSeatWebSocketUrl } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 
 interface SeatItem {
@@ -12,6 +12,14 @@ interface SeatItem {
   col: number;
   seatType: string; // REGULAR, PREMIUM, VIP
 }
+
+const MAX_SEATS_PER_USER = 10;
+
+const sameSeatIds = (a: SeatItem[], b: SeatItem[]): boolean => {
+  if (a.length !== b.length) return false;
+  const idsA = new Set(a.map(s => s.id));
+  return b.every(s => idsA.has(s.id));
+};
 
 const SeatSelection: React.FC = () => {
   const { showId } = useParams<{ showId: string }>();
@@ -35,6 +43,29 @@ const SeatSelection: React.FC = () => {
   const [paymentError, setPaymentError] = useState('');
   const idempotencyKeyRef = useRef<string | null>(null);
   const updatingSeatsRef = useRef(false);
+  const allSeatsRef = useRef<SeatItem[]>([]);
+  const selectedSeatsRef = useRef<SeatItem[]>([]);
+  const isAuthenticatedRef = useRef(isAuthenticated);
+  const latestMyHeldIdsRef = useRef<Set<number> | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+  const wsAuthenticatedRef = useRef(false);
+  const pendingHoldRequestsRef = useRef<Map<string, {
+    resolve: (value: any) => void;
+    reject: (reason?: any) => void;
+    timer: number;
+  }>>(new Map());
+
+  useEffect(() => {
+    allSeatsRef.current = allSeats;
+  }, [allSeats]);
+
+  useEffect(() => {
+    selectedSeatsRef.current = selectedSeats;
+  }, [selectedSeats]);
+
+  useEffect(() => {
+    isAuthenticatedRef.current = isAuthenticated;
+  }, [isAuthenticated]);
 
   useEffect(() => {
     idempotencyKeyRef.current = null;
@@ -42,38 +73,195 @@ const SeatSelection: React.FC = () => {
 
   useEffect(() => {
     window.scrollTo(0, 0);
+    if (!showId) return;
+
+    let cancelled = false;
+    let reconnectTimer: number | null = null;
+
+    const rejectAllPending = (reason: Error) => {
+      pendingHoldRequestsRef.current.forEach(pending => {
+        window.clearTimeout(pending.timer);
+        pending.reject(reason);
+      });
+      pendingHoldRequestsRef.current.clear();
+    };
+
+    const connectWebSocket = () => {
+      if (cancelled) return;
+      try {
+        const ws = new WebSocket(getSeatWebSocketUrl(Number(showId)));
+        wsRef.current = ws;
+        wsAuthenticatedRef.current = false;
+
+        ws.onopen = () => {
+          const token = localStorage.getItem('bms_token');
+          if (isAuthenticatedRef.current && token) {
+            ws.send(JSON.stringify({ type: 'AUTH', token }));
+            wsAuthenticatedRef.current = true;
+          }
+        };
+
+        ws.onmessage = (event) => {
+          try {
+            const msg = JSON.parse(event.data);
+            if (msg.type === 'SEAT_AVAILABILITY') {
+              const newAvailSet = new Set<number>(msg.availableSeatIds || []);
+              setAvailableSeatIds(newAvailSet);
+
+              const myHeld = new Set<number>(msg.myHeldSeatIds || []);
+              latestMyHeldIdsRef.current = myHeld;
+
+              if (updatingSeatsRef.current || allSeatsRef.current.length === 0) {
+                return;
+              }
+
+              if (isAuthenticatedRef.current) {
+                const synced = allSeatsRef.current.filter(s => myHeld.has(s.id) && newAvailSet.has(s.id));
+                if (!sameSeatIds(selectedSeatsRef.current, synced)) {
+                  if (selectedSeatsRef.current.length > 0 && synced.length === 0) {
+                    setIsPaymentOpen(false);
+                    setSeatNotice('Your temporary seat hold expired or was released. Select seats to continue.');
+                  }
+                  setSelectedSeats(synced);
+                }
+              } else {
+                const kept = selectedSeatsRef.current.filter(s => newAvailSet.has(s.id));
+                if (!sameSeatIds(selectedSeatsRef.current, kept)) {
+                  setSelectedSeats(kept);
+                  setSeatNotice('Some selected seats are no longer available.');
+                }
+              }
+            } else if (msg.type === 'HOLDS_UPDATED' && msg.requestId) {
+              const pending = pendingHoldRequestsRef.current.get(msg.requestId);
+              if (pending) {
+                pendingHoldRequestsRef.current.delete(msg.requestId);
+                window.clearTimeout(pending.timer);
+                pending.resolve(msg);
+              }
+            } else if (msg.type === 'ERROR' && msg.requestId) {
+              const pending = pendingHoldRequestsRef.current.get(msg.requestId);
+              if (pending) {
+                pendingHoldRequestsRef.current.delete(msg.requestId);
+                window.clearTimeout(pending.timer);
+                pending.reject({
+                  response: {
+                    status: msg.status,
+                    data: { detail: msg.detail }
+                  }
+                });
+              }
+            }
+          } catch {
+            // ignore malformed frames
+          }
+        };
+
+        ws.onclose = () => {
+          if (wsRef.current === ws) {
+            wsRef.current = null;
+          }
+          wsAuthenticatedRef.current = false;
+          rejectAllPending(new Error('WebSocket connection closed'));
+          if (!cancelled) {
+            reconnectTimer = window.setTimeout(connectWebSocket, 2000);
+          }
+        };
+
+        ws.onerror = () => {
+          ws.close();
+        };
+      } catch {
+        if (!cancelled) {
+          reconnectTimer = window.setTimeout(connectWebSocket, 2000);
+        }
+      }
+    };
+
     const fetchShowAndSeats = async () => {
       try {
         setLoading(true);
         const showData = await ShowAPI.getById(Number(showId));
+        if (cancelled) return;
         setShow(showData);
 
         const [seatsData, availableData] = await Promise.all([
           SeatAPI.getByScreen(showData.screen.id),
           SeatAPI.getAvailableByShow(Number(showId))
         ]);
+        if (cancelled) return;
 
+        allSeatsRef.current = seatsData;
         setAllSeats(seatsData);
-        setAvailableSeatIds(new Set(availableData.map((s: any) => s.id)));
+        const initialAvailSet = new Set<number>(availableData.map((s: any) => s.id));
+        setAvailableSeatIds(initialAvailSet);
+
+        if (isAuthenticatedRef.current && latestMyHeldIdsRef.current && latestMyHeldIdsRef.current.size > 0) {
+          const held = latestMyHeldIdsRef.current;
+          setSelectedSeats(seatsData.filter((s: SeatItem) => held.has(s.id) && initialAvailSet.has(s.id)));
+        }
       } catch (err: any) {
-        console.error('Failed to load show seats:', err);
-        setError('Could not load seats for this show. Please try again.');
+        if (!cancelled) {
+          console.error('Failed to load show seats:', err);
+          setError('Could not load seats for this show. Please try again.');
+        }
       } finally {
-        setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
     };
 
-    if (showId) {
-      fetchShowAndSeats();
+    fetchShowAndSeats();
+    connectWebSocket();
+
+    return () => {
+      cancelled = true;
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+      }
+      rejectAllPending(new Error('Component unmounted'));
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+    };
+  }, [showId, user?.userId]);
+
+  const syncSeatHolds = async (seatIds: number[]) => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN && wsAuthenticatedRef.current) {
+      const requestId = crypto.randomUUID();
+      try {
+        return await new Promise((resolve, reject) => {
+          const timer = window.setTimeout(() => {
+            pendingHoldRequestsRef.current.delete(requestId);
+            reject(new Error('WebSocket hold update timed out'));
+          }, 5000);
+          pendingHoldRequestsRef.current.set(requestId, { resolve, reject, timer });
+          ws.send(JSON.stringify({ type: 'UPDATE_HOLDS', requestId, seatIds }));
+        });
+      } catch (err: any) {
+        if (err?.response) {
+          throw err;
+        }
+        // Fallback to REST if the socket dropped or timed out mid-request
+      }
     }
-  }, [showId]);
+    return BookingAPI.updateSeatHolds(Number(showId), seatIds);
+  };
 
   const toggleSeat = async (seat: SeatItem) => {
     if (updatingSeatsRef.current) return;
     setSeatNotice('');
-    const nextSeats = selectedSeats.some(s => s.id === seat.id)
+    const isDeselecting = selectedSeats.some(s => s.id === seat.id);
+    const nextSeats = isDeselecting
       ? selectedSeats.filter(s => s.id !== seat.id)
       : [...selectedSeats, seat];
+
+    if (!isDeselecting && nextSeats.length > MAX_SEATS_PER_USER) {
+      setSeatNotice(`You can select up to ${MAX_SEATS_PER_USER} seats per user.`);
+      return;
+    }
 
     const currentUserId = user?.userId || (user as any)?.id;
     if (isAuthenticated && currentUserId && showId) {
@@ -87,7 +275,7 @@ const SeatSelection: React.FC = () => {
       try {
         updatingSeatsRef.current = true;
         setUpdatingSeats(true);
-        await BookingAPI.updateSeatHolds(Number(showId), nextSeats.map(s => s.id));
+        await syncSeatHolds(nextSeats.map(s => s.id));
         setSelectedSeats(nextSeats);
       } catch (err: any) {
         const status = err.response?.status;
@@ -348,7 +536,7 @@ const SeatSelection: React.FC = () => {
           {[
             { label: 'Available', color: 'transparent', border: '1px solid var(--glass-border)' },
             { label: 'Selected', color: 'var(--primary)', border: 'none' },
-            { label: 'Unavailable', color: '#1e293b', border: 'none' },
+            { label: 'Booked', color: '#1e293b', border: 'none' },
           ].map((item, i) => (
             <div key={i} style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
               <div style={{ width: '20px', height: '20px', borderRadius: '6px', background: item.color, border: item.border }}></div>
@@ -359,7 +547,7 @@ const SeatSelection: React.FC = () => {
 
         <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '0.5rem', marginTop: '2rem', color: 'rgba(255,255,255,0.4)', fontSize: '0.85rem' }}>
           <Info size={14} />
-          <span>Signed-in selections are held for 5 minutes. Complete checkout before the hold expires.</span>
+          <span>Select up to 10 seats. Signed-in selections are held live in memory until booking (5-minute timeout).</span>
         </div>
       </div>
 

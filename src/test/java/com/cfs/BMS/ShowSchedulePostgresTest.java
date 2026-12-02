@@ -13,6 +13,8 @@ import java.util.Properties;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @EnabledIfEnvironmentVariable(named = "RUMAAL_TEST_POSTGRES_URL", matches = "jdbc:postgresql:.*")
 class ShowSchedulePostgresTest {
@@ -37,8 +39,17 @@ class ShowSchedulePostgresTest {
             tx.executeWithoutResult(status -> schedule.refresh(false));
             assertEquals(0, count(jdbc, "SELECT count(*) FROM movies"));
 
+            assertFalse(schedule.isInitialSeedComplete());
+            tx.executeWithoutResult(status -> schedule.seedVenues());
+            assertEquals(0, count(jdbc, "SELECT count(*) FROM movies"));
+            assertEquals(5, count(jdbc, "SELECT count(*) FROM theaters"));
+            assertEquals(10, count(jdbc, "SELECT count(*) FROM screens"));
+            assertEquals(250, count(jdbc, "SELECT count(*) FROM seats"));
+            assertFalse(schedule.isInitialSeedComplete());
+
             tx.executeWithoutResult(status -> schedule.refresh(true));
             assertDemoSchedule(jdbc);
+            assertTrue(schedule.isInitialSeedComplete());
 
             Long showId = jdbc.queryForObject("SELECT min(id) FROM shows", Long.class);
             Long seatId = jdbc.queryForObject("SELECT min(seat_id) FROM show_seats WHERE show_id = ?", Long.class, showId);

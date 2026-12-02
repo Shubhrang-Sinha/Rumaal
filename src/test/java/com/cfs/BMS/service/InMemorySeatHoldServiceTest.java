@@ -60,6 +60,24 @@ class InMemorySeatHoldServiceTest {
         assertEquals(Set.of(30L), holds.getHeldSeatIds(2L, 11L));
     }
 
+    @Test
+    void enforcesMaxTenHeldSeatsPerUserAcrossShows() {
+        InMemorySeatHoldService holds = new InMemorySeatHoldService(
+                new MutableClock(Instant.parse("2026-01-01T00:00:00Z")));
+
+        Set<Long> tenSeats = Set.of(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L);
+        assertDoesNotThrow(() -> holds.replaceHolds(1L, 10L, tenSeats));
+        assertEquals(tenSeats, holds.getUserHeldSeatIds(1L, 10L));
+
+        Set<Long> elevenSeats = Set.of(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L, 11L);
+        assertThrows(IllegalArgumentException.class, () -> holds.replaceHolds(1L, 10L, elevenSeats));
+
+        holds.replaceHolds(1L, 10L, Set.of(1L, 2L, 3L, 4L, 5L, 6L));
+        assertDoesNotThrow(() -> holds.replaceHolds(2L, 10L, Set.of(21L, 22L, 23L, 24L)));
+        assertThrows(IllegalArgumentException.class,
+                () -> holds.replaceHolds(2L, 10L, Set.of(21L, 22L, 23L, 24L, 25L)));
+    }
+
     private static final class MutableClock extends Clock {
         private Instant current;
 

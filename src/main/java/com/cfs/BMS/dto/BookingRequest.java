@@ -2,6 +2,7 @@ package com.cfs.BMS.dto;
 
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -23,6 +24,7 @@ public class BookingRequest {
     private Long showId;
 
     @NotEmpty
+    @Size(max = 10, message = "You can book up to 10 seats at a time")
     private List<@NotNull Long> seatIds;
 
     /** Client-generated key for safe retries. Optional — server generates if absent. */

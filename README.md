@@ -36,8 +36,8 @@ The system is paired with real-time theatrical synchronization via **The Movie D
 
 ### 2. Live TMDB Theatrical Synchronization
 - **Real-Time Now-Playing Feed**: Synchronizes movies currently running in theatres worldwide (defaults to Indian theatrical releases `region=IN`, supports Hollywood/global releases).
-- **Automated Startup Sync**: When an API key is configured, startup attempts a TMDB sync after preparing the local catalog.
-- **Show Scheduling**: Startup and TMDB sync fill missing dates in the next seven days using free slots on screens with seats. Existing shows keep their times and bookings, including old shows that already overlap.
+- **Automated One-Time Startup Seed**: When `APP_TMDB_API_KEY` is configured on an empty database, first startup seeds the venues, pulls live now-playing movies from TMDB, and schedules their shows once (without mixing in demo movies). Subsequent restarts preserve the seeded catalog without re-pulling.
+- **Show Scheduling**: Initial seeding and manual TMDB syncs allocate free slots over seven days on screens with seats. Existing shows keep their times and bookings, including old shows that already overlap.
 - **Duplicate Prevention**: Tracks TMDB IDs via database column `tmdb_id BIGINT UNIQUE` with seamless fallback to normalized title matching.
 - **Finite Network Timeouts**: Outbound HTTP requests use `SimpleClientHttpRequestFactory` with strict 10-second connection and 15-second read deadlines.
 
@@ -215,9 +215,9 @@ cp .env.example .env
 docker compose up --build
 ```
 
-Compose loads the demo catalog by default and starts the frontend after the backend is ready. The demo includes 20 movies, five theaters, and 25 seats per demo screen. Open the frontend, create an account, and choose a movie and showtime. The catalog and booking flow work without a TMDB API key. Movie posters use external image URLs.
+Compose seeds the database once on first startup with five theaters and 25 seats per screen, then pulls live now-playing movies and shows from TMDB when `APP_TMDB_API_KEY` is configured (falling back to the 20 demo movies if no TMDB key is set). Subsequent restarts skip re-seeding and preserve existing bookings.
 
-Set `APP_DEMO_SEED_ENABLED=false` to skip inserting demo fixtures. On restart, the scheduler fills missing dates through six days ahead where free screen slots are available. Existing bookings and fixtures are preserved. A restart also fills missing seat inventory while keeping confirmed seats booked.
+Set `APP_DEMO_SEED_ENABLED=false` to skip the demo-movie fallback when no TMDB key is set. Movie posters use external image URLs.
 
 Services will be accessible at:
 - **Frontend SPA**: [http://localhost:5173](http://localhost:5173)

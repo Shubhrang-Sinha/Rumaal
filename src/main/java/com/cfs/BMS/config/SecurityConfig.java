@@ -43,6 +43,8 @@ public class SecurityConfig {
                                 "/api/users/login", "/api/v1/users/login",
                                 "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html",
                                 "/actuator/health", "/actuator/info").permitAll()
+                        // Public WebSocket seat stream (auth verified per session via JWT)
+                        .requestMatchers("/api/ws/**", "/api/v1/ws/**").permitAll()
                         // Public seat availability before broader matchers
                         .requestMatchers(HttpMethod.GET, "/api/bookings/show/*/available-seats", "/api/v1/bookings/show/*/available-seats").permitAll()
                         // TMDB live sync endpoint is accessible

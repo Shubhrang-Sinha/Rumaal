@@ -156,16 +156,17 @@ public class TmdbService {
                     }
                 }
             }
-            String genreString = genres.isEmpty() ? "Drama" : String.join("/", genres);
+            String genreString = truncate(genres.isEmpty() ? "Drama" : String.join("/", genres), 128);
 
             // Map language
             String origLang = (String) movieMap.get("original_language");
-            String language = (origLang != null && LANG_MAP.containsKey(origLang))
+            String language = truncate((origLang != null && LANG_MAP.containsKey(origLang))
                     ? LANG_MAP.get(origLang)
-                    : (origLang != null ? origLang.toUpperCase() : "English");
+                    : (origLang != null ? origLang.toUpperCase() : "English"), 64);
 
-            // Duration heuristic (standard 120-160 mins)
-            int duration = 120 + Math.abs(title.hashCode() % 45);
+            // Duration heuristic (standard 120-164 mins)
+            int duration = 120 + Math.floorMod(title.hashCode(), 45);
+            String safeTitle = truncate(title.trim(), 255);
 
             // Extract TMDB movie ID
             Number tmdbIdNum = (Number) movieMap.get("id");
@@ -177,7 +178,7 @@ public class TmdbService {
                 existingOpt = movieRepository.findByTmdbId(tmdbId);
             }
             if (existingOpt.isEmpty()) {
-                existingOpt = movieRepository.findByTitleIgnoreCase(title.trim());
+                existingOpt = movieRepository.findByTitleIgnoreCase(safeTitle);
             }
 
             Movie movie;
@@ -192,7 +193,7 @@ public class TmdbService {
             } else {
                 movie = Movie.builder()
                         .tmdbId(tmdbId)
-                        .title(title)
+                        .title(safeTitle)
                         .description(overview)
                         .posterUrl(posterUrl)
                         .rating(rating)
@@ -218,6 +219,13 @@ public class TmdbService {
         result.put("movies", syncedTitles);
         result.put("message", "Successfully synced page 1 with " + syncedTitles.size() + " now-playing movies from TMDB!");
         return result;
+    }
+
+    private static String truncate(String value, int maxLength) {
+        if (value == null || value.length() <= maxLength) {
+            return value;
+        }
+        return value.substring(0, maxLength);
     }
 
 }

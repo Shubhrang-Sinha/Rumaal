@@ -11,6 +11,8 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.scheduling.annotation.EnableScheduling;
 
+import java.util.Map;
+
 @SpringBootApplication
 @EnableScheduling
 @Slf4j
@@ -27,13 +29,29 @@ public class BmsApplication {
 			TmdbService tmdb,
 			@Value("${app.demo.seed-enabled:false}") boolean seedDemoCatalog) {
 		return args -> {
-			schedule.refresh(seedDemoCatalog);
+			if (schedule.isInitialSeedComplete()) {
+				log.info("Initial catalog already seeded; skipping startup TMDB/demo seed.");
+				return;
+			}
+			schedule.seedVenues();
 			if (tmdb.isConfigured()) {
 				try {
-					tmdb.syncNowPlaying(null, null);
+					Map<String, Object> result = tmdb.syncNowPlaying(null, null);
+					int syncedCount = ((Number) result.getOrDefault("syncedCount", 0)).intValue();
+					if (syncedCount > 0) {
+						schedule.markInitialSeedComplete("TMDB");
+						log.info("Seeded initial catalog with {} movies and shows from TMDB.", syncedCount);
+						return;
+					}
+					log.warn("TMDB returned 0 movies during initial seed.");
 				} catch (RuntimeException ex) {
-					log.warn("Startup TMDB sync could not complete: {}", ex.getMessage());
+					log.warn("Initial TMDB seed could not complete: {}", ex.getMessage());
 				}
+			}
+			if (seedDemoCatalog) {
+				schedule.refresh(true);
+				schedule.markInitialSeedComplete("DEMO");
+				log.info("Seeded initial catalog with fallback demo movies and shows.");
 			}
 		};
 	}

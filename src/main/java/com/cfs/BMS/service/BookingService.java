@@ -5,6 +5,7 @@ import com.cfs.BMS.dto.BookingRequest;
 import com.cfs.BMS.entity.*;
 import com.cfs.BMS.enums.BookingStatus;
 import com.cfs.BMS.enums.SeatHoldStatus;
+import com.cfs.BMS.event.ShowSeatAvailabilityChangedEvent;
 import com.cfs.BMS.exception.ConflictException;
 import com.cfs.BMS.exception.NotFoundException;
 import com.cfs.BMS.exception.SeatAlreadyBookedException;
@@ -12,6 +13,7 @@ import com.cfs.BMS.repository.BookingRepository;
 import com.cfs.BMS.repository.SeatRepository;
 import com.cfs.BMS.repository.ShowSeatRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -33,6 +35,7 @@ public class BookingService {
     private final UserService userService;
     private final ShowService showService;
     private final InMemorySeatHoldService seatHoldService;
+    private final ApplicationEventPublisher eventPublisher;
 
     /**
      * Concurrency-safe booking:
@@ -71,16 +74,10 @@ public class BookingService {
         seatHoldService.requireHolds(request.getShowId(), authenticatedUserId, seatIds);
         Booking booking = createBookingInternal(request, authenticatedUserId, List.copyOf(seatIds), key);
         Long showId = request.getShowId();
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    seatHoldService.releaseHolds(showId, authenticatedUserId, seatIds);
-                }
-            });
-        } else {
+        runAfterCommit(() -> {
             seatHoldService.releaseHolds(showId, authenticatedUserId, seatIds);
-        }
+            eventPublisher.publishEvent(new ShowSeatAvailabilityChangedEvent(showId));
+        });
         return booking;
     }
 
@@ -187,7 +184,10 @@ public class BookingService {
             rows.forEach(r -> r.setStatus(SeatHoldStatus.AVAILABLE));
             showSeatRepository.saveAll(rows);
         }
-        return bookingRepository.save(booking);
+        Booking saved = bookingRepository.save(booking);
+        Long showId = booking.getShow().getId();
+        runAfterCommit(() -> eventPublisher.publishEvent(new ShowSeatAvailabilityChangedEvent(showId)));
+        return saved;
     }
 
     /** Back-compat alias (old typo). */
@@ -205,16 +205,36 @@ public class BookingService {
     public List<Seat> getAvailableSeats(Long showId, Long userId) {
         Show show = showService.getShowById(showId);
         List<Seat> allSeats = seatRepository.findByScreenId(show.getScreen().getId());
-        Set<Long> temporarilyHeld = seatHoldService.getHeldSeatIds(showId, userId);
-        Set<Long> blocked = new HashSet<>(temporarilyHeld);
+        Set<Long> blocked = getPersistentlyBlockedSeatIds(showId);
+        blocked.addAll(seatHoldService.getHeldSeatIds(showId, userId));
+        return allSeats.stream().filter(s -> !blocked.contains(s.getId())).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public List<Long> getPersistentlyAvailableSeatIds(Long showId) {
+        Show show = showService.getShowById(showId);
+        List<Seat> allSeats = seatRepository.findByScreenId(show.getScreen().getId());
+        Set<Long> blocked = getPersistentlyBlockedSeatIds(showId);
+        return allSeats.stream()
+                .map(Seat::getId)
+                .filter(id -> !blocked.contains(id))
+                .toList();
+    }
+
+    private Set<Long> getPersistentlyBlockedSeatIds(Long showId) {
+        Set<Long> blocked = new HashSet<>();
         // Prefer inventory table when populated.
         List<ShowSeat> rows = showSeatRepository.findByShowId(showId);
         if (!rows.isEmpty()) {
-            rows.forEach(r -> { if (r.getStatus() != SeatHoldStatus.AVAILABLE) blocked.add(r.getSeat().getId()); });
+            rows.forEach(r -> {
+                if (r.getStatus() != SeatHoldStatus.AVAILABLE) {
+                    blocked.add(r.getSeat().getId());
+                }
+            });
         } else {
             blocked.addAll(bookingRepository.findConfirmedSeatIdsByShowId(showId));
         }
-        return allSeats.stream().filter(s -> !blocked.contains(s.getId())).toList();
+        return blocked;
     }
 
     @Transactional(readOnly = true)
@@ -224,6 +244,10 @@ public class BookingService {
         if (userId == null)
             throw new IllegalArgumentException("userId must not be null");
         Set<Long> distinct = parseDistinctSeatIds(requestedSeatIds, true);
+        if (distinct.size() > InMemorySeatHoldService.MAX_HELD_SEATS_PER_USER) {
+            throw new IllegalArgumentException(
+                    "You can hold up to " + InMemorySeatHoldService.MAX_HELD_SEATS_PER_USER + " seats at a time");
+        }
 
         List<Seat> available = getAvailableSeats(showId, userId);
         Map<Long, Seat> availableById = new HashMap<>();
@@ -233,7 +257,22 @@ public class BookingService {
                 throw new SeatAlreadyBookedException("Seat with id " + seatId + " is not available");
             }
         }
-        return seatHoldService.replaceHolds(showId, userId, distinct);
+        java.time.Instant expiresAt = seatHoldService.replaceHolds(showId, userId, distinct);
+        eventPublisher.publishEvent(new ShowSeatAvailabilityChangedEvent(showId));
+        return expiresAt;
+    }
+
+    private void runAfterCommit(Runnable action) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    action.run();
+                }
+            });
+        } else {
+            action.run();
+        }
     }
 
     private Set<Long> parseDistinctSeatIds(List<Long> requestedSeatIds, boolean allowEmpty) {
